@@ -131,12 +131,15 @@ def codex_app_id():
     return rf"shell:AppsFolder\{fam}!App" if fam else CODEX_APP_FALLBACK
 
 
-def startup_command():
+def pythonw_exe():
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return pyw if os.path.exists(pyw) else sys.executable
+
+
+def startup_command(script=None):
     if getattr(sys, "frozen", False):  # .exe do PyInstaller
         return f'"{sys.executable}"'
-    exe = sys.executable
-    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    return f'"{pyw if os.path.exists(pyw) else exe}" "{os.path.abspath(__file__)}"'
+    return f'"{pythonw_exe()}" "{script or os.path.abspath(__file__)}"'
 
 
 def startup_enabled():
@@ -850,5 +853,71 @@ class Widget:
         self.text(x_right - w / 2, y_mid, s, 7, MUTED, True, "center")
 
 
+# ---------------------------------------------------------------- instalar / desinstalar
+APP_DIR = os.path.join(DATA_DIR, "app")
+START_MENU_LNK = os.path.join(os.environ.get("APPDATA") or HOME,
+                              r"Microsoft\Windows\Start Menu\Programs\TokenTide.lnk")
+
+
+def stop_running():
+    """Fecha widgets TokenTide abertos (para reinstalar sem duplicar)."""
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and "
+         f"$_.CommandLine -like '*tokentide*' -and $_.ProcessId -ne {os.getpid()} }} | "
+         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+        capture_output=True, timeout=30, creationflags=NO_WINDOW)
+
+
+def install():
+    print("Instalando o TokenTide...")
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        print("  - instalando Pillow (pip)...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "--user", "--quiet", "pillow"], check=True)
+    stop_running()
+    os.makedirs(APP_DIR, exist_ok=True)
+    dst = os.path.join(APP_DIR, "tokentide.pyw")
+    if os.path.abspath(__file__).lower() != dst.lower():
+        shutil.copyfile(os.path.abspath(__file__), dst)
+    print("  - copiado para", dst)
+    set_startup_for(dst)
+    print("  - vai iniciar junto com o Windows (desligue pelo menu do botao direito)")
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{START_MENU_LNK}'); "
+         f"$s.TargetPath = '{pythonw_exe()}'; $s.Arguments = '\"{dst}\"'; "
+         f"$s.WorkingDirectory = '{APP_DIR}'; $s.Description = 'TokenTide'; $s.Save()"],
+        capture_output=True, timeout=30, creationflags=NO_WINDOW)
+    print("  - atalho criado no menu Iniciar")
+    subprocess.Popen([pythonw_exe(), dst], cwd=APP_DIR, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    print("Pronto! O TokenTide abriu no canto inferior direito da tela.")
+
+
+def set_startup_for(script):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, startup_command(script))
+
+
+def uninstall():
+    print("Removendo o TokenTide...")
+    stop_running()
+    set_startup(False)
+    for path in (START_MENU_LNK,):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    shutil.rmtree(DATA_DIR, ignore_errors=True)
+    print("Pronto. Widget, atalho, inicializacao e configuracoes removidos.")
+
+
 if __name__ == "__main__":
-    Widget()
+    if "--install" in sys.argv:
+        install()
+    elif "--uninstall" in sys.argv:
+        uninstall()
+    else:
+        Widget()
