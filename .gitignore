@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+
+# gerados no PC de cada pessoa (logos de marca e configuracao local)
+icons/
+widget_config.json
+config.json
