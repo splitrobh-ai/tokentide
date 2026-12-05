@@ -415,6 +415,9 @@ class Widget:
         c.bind("<Leave>", lambda _e: self.set_hover(None))
 
         self.tick()
+        self.hidden = False
+        self._hk_down = False
+        self.root.after(500, self.poll_hotkey)
         self.root.mainloop()
 
     def S(self, v):
@@ -554,6 +557,8 @@ class Widget:
 
     def menu(self, e):
         m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Ocultar    (Ctrl+Alt+H mostra de novo)", command=self.toggle_hidden)
+        m.add_separator()
         m.add_command(label="Atualizar agora", command=self.force_refresh)
         m.add_command(label="Entrar no Claude", command=lambda: self.login("Claude"))
         m.add_command(label="Abrir card completo" if self.cfg["view"] == "slim" else "Voltar para faixa fina",
@@ -576,6 +581,30 @@ class Widget:
         m.add_separator()
         m.add_command(label="Sair", command=self.root.destroy)
         m.tk_popup(e.x_root, e.y_root)
+
+    def poll_hotkey(self):
+        """Ctrl+Alt+H esconde/mostra. Le o teclado a cada 80 ms (sem gancho global),
+        entao o mesmo atalho funciona para todos os widgets abertos ao mesmo tempo."""
+        try:
+            u = ctypes.windll.user32
+            down = all(u.GetAsyncKeyState(k) & 0x8000 for k in (0x11, 0x12, 0x48))  # Ctrl, Alt, H
+        except Exception:  # noqa: BLE001
+            down = False
+        if down and not self._hk_down:
+            self.toggle_hidden()
+        self._hk_down = down
+        self.root.after(80, self.poll_hotkey)
+
+    def toggle_hidden(self):
+        self.hidden = not self.hidden
+        if self.hidden:
+            self.root.withdraw()
+        else:
+            self.root.deiconify()
+            self.root.attributes("-topmost", self.cfg.get("topmost", True))
+            self._geom = None
+            self.size = (0, 0)
+            self.draw()
 
     def set_top(self, v):
         self.cfg["topmost"] = v

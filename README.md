@@ -69,6 +69,7 @@ O Windows 11 com **Smart App Control** ligado bloqueia programas sem assinatura 
 | Atualizar agora | Botão ↻ no card ou menu do botão direito |
 | Trocar estilo da faixa | Botão direito > Estilo da faixa (Anéis, Barras, Números) |
 | Mudar o tamanho | Botão direito > Tamanho (Pequeno, Médio, Grande) |
+| Ocultar / mostrar | **Ctrl+Alt+H**, ou botão direito > Ocultar |
 | Iniciar com o Windows | Botão direito > Iniciar com o Windows |
 | Fechar | Botão direito > Sair |
 
