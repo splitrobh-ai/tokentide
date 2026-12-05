@@ -40,6 +40,10 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 UI_REFRESH_MS = 30_000        # le Codex e redesenha a cada 30 s
 CLAUDE_REFRESH_S = 180        # consulta a API do Claude a cada 3 min
+CODEX_REFRESH_S = 90          # consulta a API do Codex a cada 1,5 min
+CODEX_AUTH = os.path.join(HOME, ".codex", "auth.json")
+SIZES = {"Pequeno": 0.8, "Médio": 0.9, "Grande": 1.0}
+DEFAULT_SCALE = 0.85
 
 KEY = "#010203"               # cor tornada transparente (cantos arredondados)
 BG = "#000000"
@@ -207,7 +211,55 @@ def find_key(obj, key):
     return None
 
 
+def read_codex_api():
+    """Uso real da conta (inclui web, celular e outros PCs). Usa o login do app do Codex."""
+    try:
+        with open(CODEX_AUTH, encoding="utf-8") as f:
+            tok = json.load(f).get("tokens") or {}
+    except (OSError, ValueError):
+        return None
+    if not tok.get("access_token"):
+        return None
+    headers = {"Authorization": "Bearer " + tok["access_token"], "User-Agent": "tokentide",
+               "Accept": "application/json"}
+    if tok.get("account_id"):
+        headers["ChatGPT-Account-Id"] = tok["account_id"]
+    req = urllib.request.Request("https://chatgpt.com/backend-api/wham/usage", headers=headers)
+    try:
+        data = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+    except urllib.error.HTTPError as e:
+        return {"http": e.code}
+    except Exception:  # noqa: BLE001
+        return {"http": 0}
+    rl = data.get("rate_limit") or {}
+    rows = []
+    for key, label in (("primary_window", "Sessão 5h"), ("secondary_window", "Semana")):
+        w = rl.get(key)
+        if not w or w.get("used_percent") is None:
+            continue
+        reset = w.get("reset_at")
+        if reset is None and w.get("reset_after_seconds") is not None:
+            reset = time.time() + w["reset_after_seconds"]
+        rows.append((label, float(w["used_percent"]), reset))
+    if not rows:
+        return {"http": -1}
+    return {"rows": rows, "plan": (data.get("plan_type") or "").capitalize()}
+
+
 def read_codex():
+    api = read_codex_api()
+    if api and api.get("rows"):
+        return api
+    logs = read_codex_logs()
+    if logs.get("rows"):
+        logs["stale"] = True  # so o que foi usado neste PC
+        return logs
+    if api and api.get("http") in (401, 403):
+        return {"error": "Login expirado", "hint": "Abra o app do Codex", "login": True}
+    return logs
+
+
+def read_codex_logs():
     files = glob.glob(os.path.join(CODEX_SESSIONS, "**", "rollout-*.jsonl"), recursive=True)
     files.sort(key=os.path.getmtime, reverse=True)
     for path in files[:10]:
@@ -334,7 +386,8 @@ class Widget:
         self.root.attributes("-transparentcolor", KEY)
         self.root.attributes("-topmost", self.cfg.get("topmost", True))
 
-        self.k = self.root.winfo_fpixels("1i") / 96.0  # fator de escala DPI
+        self.scale = float(self.cfg.get("scale", DEFAULT_SCALE))
+        self.k = self.root.winfo_fpixels("1i") / 96.0 * self.scale  # DPI x tamanho escolhido
         self.canvas = tk.Canvas(self.root, bg=KEY, highlightthickness=0, bd=0)
         self.canvas.pack()
         self._logos = {}
@@ -511,6 +564,11 @@ class Widget:
             sm.add_radiobutton(label=label, value=key, variable=style,
                                command=lambda k=key: self.set_style(k))
         m.add_cascade(label="Estilo da faixa", menu=sm)
+        zm = tk.Menu(m, tearoff=0)
+        size = tk.DoubleVar(value=self.scale)
+        for label, val in SIZES.items():
+            zm.add_radiobutton(label=label, value=val, variable=size, command=lambda v=val: self.set_scale(v))
+        m.add_cascade(label="Tamanho", menu=zm)
         top = tk.BooleanVar(value=self.cfg.get("topmost", True))
         m.add_checkbutton(label="Sempre no topo", variable=top, command=lambda: self.set_top(top.get()))
         boot = tk.BooleanVar(value=startup_enabled())
@@ -523,6 +581,15 @@ class Widget:
         self.cfg["topmost"] = v
         self.root.attributes("-topmost", v)
         self.save_cfg()
+
+    def set_scale(self, v):
+        self.cfg["scale"] = v
+        self.save_cfg()
+        self.scale = v
+        self.k = self.root.winfo_fpixels("1i") / 96.0 * v
+        self._logos = {}
+        self.size = (0, 0)
+        self.draw()
 
     def set_style(self, k):
         self.cfg["slim_style"], self.cfg["view"] = k, "slim"
@@ -608,32 +675,37 @@ class Widget:
     # --- ciclo
     def force_refresh(self):
         self.claude_last = 0
+        self.codex_last = 0
         self.tick(reschedule=False)
 
     def tick(self, reschedule=True):
-        self.data["Codex"] = read_codex()
-        if time.time() - self.claude_last > CLAUDE_REFRESH_S:
-            self.claude_last = time.time()
-            threading.Thread(target=self.fetch_claude, daemon=True).start()
+        now = time.time()
+        if now - getattr(self, "codex_last", 0) > CODEX_REFRESH_S:
+            self.codex_last = now
+            threading.Thread(target=self.fetch, args=("Codex", read_codex), daemon=True).start()
+        if now - self.claude_last > CLAUDE_REFRESH_S:
+            self.claude_last = now
+            threading.Thread(target=self.fetch, args=("Claude", read_claude), daemon=True).start()
         self.draw()
         if reschedule:
             self.root.after(UI_REFRESH_MS, self.tick)
 
-    def fetch_claude(self):
-        result = read_claude()
-        self.root.after(0, lambda: self.set_claude(result))
+    def fetch(self, name, reader):
+        result = reader()
+        self.root.after(0, lambda: self.set_data(name, result))
 
-    def set_claude(self, result):
-        old = self.data.get("Claude", {})
+    def set_data(self, name, result):
+        old = self.data.get(name, {})
         if result.get("soft") and old.get("rows"):
             return  # falha passageira: mantem o ultimo valor bom
-        self.data["Claude"] = result
+        self.data[name] = result
         if result.get("rows"):
             self.claude_at = time.time()
         self.draw()
 
     # --- desenho: utilitarios
     def text(self, x, y, s, size, color=FG, bold=False, anchor="w"):
+        size = max(6, int(round(size * self.scale)))
         font = ("Segoe UI Semibold" if bold else "Segoe UI", size)
         return self.canvas.create_text(x, y, text=s, fill=color, anchor=anchor, font=font)
 
